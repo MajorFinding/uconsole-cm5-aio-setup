@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
+# Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
+# Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
+#
+# Key advantages over manual forum guides:
+#  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
+#  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
+#  - Uses native APT packages (no --break-system-packages needed on Parrot 7.5 / Trixie)
+#  - Always pulls the latest official upstream hackergadgets/aiov2_ctl repository
+#  - Clean CM5 gpiomem udev rules + "gpio" group (NO unsafe SUID bit on pinctrl!)
+#  - Modular app selection (SDR++, GPS, ADS-B, LoRa) without forced background daemons
+#  - Battery-friendly boot defaults (USB on for AC1200; SDR/GPS/LoRa off until toggled)
+# ==============================================================================
+
+set -euo pipefail
+
+# --- Colors & Output Helpers --------------------------------------------------
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+RESET='\033[0m'
+
+info()  { printf "${CYAN}[INFO]${RESET}  %s\n" "$*"; }
+ok()    { printf "${GREEN}[OK]${RESET}    %s\n" "$*"; }
+warn()  { printf "${YELLOW}[WARN]${RESET}  %s\n" "$*"; }
+err()   { printf "${RED}[ERROR]${RESET} %s\n" "$*" >&2; }
+step()  { printf "\n${BOLD}=== %s ===${RESET}\n" "$*"; }
+
+# --- Configuration & Default Flags -------------------------------------------
+AIOV2_UPSTREAM_REPO="https://github.com/hackergadgets/aiov2_ctl.git"
+AIOV2_CLONE_DIR="${HOME}/aiov2_ctl"
+UDEV_RULE_FILE="/etc/udev/rules.d/99-uconsole-gpio.rules"
+RTL_BLACKLIST_FILE="/etc/modprobe.d/blacklist-rtlsdr.conf"
+
+DRY_RUN=0
+CHECK_ONLY=0
+AUTO_YES=0
+NON_INTERACTIVE=0
+NO_APPS=0
+
+WITH_SDR=0
+WITH_GPS=0
+WITH_ADSB=0
+WITH_LORA=0
+
+OS_ID="unknown"
+OS_VERSION="unknown"
+OS_CODENAME="unknown"
+DEBIAN_BASE="unknown"
+NEEDS_REBOOT=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [OPTIONS]
+
+Modes:
+  --dry-run        Theoretical preflight (checks OS, permissions, repo & simulates all APT
+                   packages; modifies NOTHING on your system!)
+  --check          Run system, hardware & permissions diagnostics only (no APT simulation)
+
+Modular App Selection (omit these flags for an interactive selection menu):
+  --with-sdr       RTL-SDR tools + DVB-T blacklist + SDR++ (sdrpp-brown, if in APT repo)
+  --with-gps       gpsd + gpsd-clients + PyGPSClient (disables gpsd boot auto-scan)
+  --with-adsb      readsb + tar1090 (autostart disabled for maximum battery life)
+  --with-lora      Meshtastic (meshtastic-mui / meshtasticd; autostart disabled)
+  --all            Select all 4 optional app modules
+  --no-apps        Install foundation only (hardware tools, GPIO permissions & aiov2_ctl)
+
+Additional Options:
+  -y, --yes        Auto-confirm prompts (for non-interactive runs)
+  -h, --help       Show this help message
+
+Examples:
+  ./install.sh --dry-run --with-sdr --with-gps
+  ./install.sh --with-sdr --with-gps --with-adsb
+  ./install.sh --no-apps
+EOF
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)   DRY_RUN=1 ;;
+      --check)     CHECK_ONLY=1; DRY_RUN=1 ;;
+      --with-sdr)  WITH_SDR=1; NON_INTERACTIVE=1 ;;
+      --with-gps)  WITH_GPS=1; NON_INTERACTIVE=1 ;;
+      --with-adsb) WITH_ADSB=1; NON_INTERACTIVE=1 ;;
+      --with-lora) WITH_LORA=1; NON_INTERACTIVE=1 ;;
+      --all)       WITH_SDR=1; WITH_GPS=1; WITH_ADSB=1; WITH_LORA=1; NON_INTERACTIVE=1 ;;
+      --no-apps)   NO_APPS=1; NON_INTERACTIVE=1 ;;
+      -y|--yes)    AUTO_YES=1 ;;
+      -h|--help)   usage; exit 0 ;;
+      *)           err "Unknown option: $1"; usage; exit 1 ;;
+    esac
+    shift
+  done
+}
+
+# --- Safety Check: Never run as root -----------------------------
+require_non_root_user() {
+  if [[ "${EUID}" -eq 0 ]]; then
+    err "Please run this script as a REGULAR user (do NOT run sudo ./install.sh)!"
+    err "Reason: Autostart (~/.config/autostart) and hardware groups are configured for your user."
+    err "The script invokes sudo internally only for the exact steps that require root."
+    exit 1
+  fi
+}
+
+# --- OS & Debian Base Detection ---------------------------------------------
+detect_os() {
+  step "1. System & OS Detection"
+
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    OS_ID="${ID:-unknown}"
+    OS_VERSION="${VERSION:-unknown}"
+    OS_CODENAME="${VERSION_CODENAME:-unknown}"
+  fi
+
+  case "${OS_CODENAME}" in
+    echo|trixie)    DEBIAN_BASE="debian13-trixie" ;;
+    lory|bookworm)  DEBIAN_BASE="debian12-bookworm" ;;
+    *)
+      if [[ -r /etc/debian_version ]]; then
+        local deb_ver
+        deb_ver="$(cat /etc/debian_version)"
+        case "${deb_ver}" in
+          13*|trixie*)   DEBIAN_BASE="debian13-trixie" ;;
+          12*|bookworm*) DEBIAN_BASE="debian12-bookworm" ;;
+          *)             DEBIAN_BASE="debian-other (${deb_ver})" ;;
+        esac
+      fi
+      ;;
+  esac
+
+  info "User:         ${USER} (Groups: $(id -nG))"
+  info "Distribution: ${OS_ID} — ${OS_VERSION} (Codename: ${OS_CODENAME})"
+  info "Debian Base:  ${DEBIAN_BASE}"
+  info "Kernel/Arch:  $(uname -r) ($(uname -m))"
+
+  if [[ "$(uname -m)" != "aarch64" ]]; then
+    warn "Architecture is not aarch64 (ARM64) — some uConsole/CM5 packages may be unavailable."
+  fi
+}
+
+# --- Hardware, Kernel & Permissions Preflight ------------------------------------
+preflight_checks() {
+  step "2. Hardware, CM5 GPIO & Permissions Diagnostics"
+
+  # 1) Check /dev/gpiomem* & /dev/gpiochip*
+  if ls /dev/gpiomem* >/dev/null 2>&1; then
+    local gpiomem_sample
+    gpiomem_sample="$(ls -l /dev/gpiomem0 2>/dev/null || ls -l /dev/gpiomem* | head -n 1)"
+    ok "CM5/RP1 gpiomem detected: ${gpiomem_sample}"
+  else
+    warn "No /dev/gpiomem* found — is the uConsole CM5 kernel running properly?"
+  fi
+
+  # 2) Check user group memberships
+  local missing_groups=()
+  for grp in gpio dialout i2c spi plugdev; do
+    if getent group "${grp}" >/dev/null 2>&1; then
+      if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx "${grp}"; then
+        missing_groups+=("${grp}")
+      fi
+    fi
+  done
+
+  if [[ ${#missing_groups[@]} -eq 0 ]]; then
+    ok "User '${USER}' is already in all required hardware groups."
+  else
+    warn "User '${USER}' is missing groups: ${missing_groups[*]} (will be added during install)."
+  fi
+
+  # 3) Warn about legacy unsafe SUID bit on pinctrl or leftover sudoers rule
+  if [[ -x /usr/bin/pinctrl && -u /usr/bin/pinctrl ]]; then
+    warn "Legacy SUID bit detected on /usr/bin/pinctrl! Unnecessary with 'gpio' group + gpiomem rules."
+    warn "Recommended cleanup: sudo chmod u-s /usr/bin/pinctrl"
+  fi
+  if [[ -f /etc/sudoers.d/aiov2_ctl ]]; then
+    warn "Legacy /etc/sudoers.d/aiov2_ctl found — not needed with clean gpio permissions."
+  fi
+
+  # 4) Quick check of /boot/firmware/config.txt
+  local cfg="/boot/firmware/config.txt"
+  if [[ -r "${cfg}" ]]; then
+    grep -q "i2c_arm=on" "${cfg}" && ok "config.txt: dtparam=i2c_arm=on active" || warn "config.txt: dtparam=i2c_arm=on missing (recommended for AIO RTC)"
+    grep -q "spi1-1cs" "${cfg}"   && ok "config.txt: dtoverlay=spi1-1cs active (LoRa SPI1)" || warn "config.txt: dtoverlay=spi1-1cs not found"
+  fi
+
+  # 5) Check reachability of upstream hackergadgets/aiov2_ctl
+  if command -v git >/dev/null 2>&1; then
+    if git ls-remote --exit-code "${AIOV2_UPSTREAM_REPO}" HEAD >/dev/null 2>&1; then
+      ok "GitHub upstream reachable: ${AIOV2_UPSTREAM_REPO}"
+    else
+      warn "GitHub upstream (${AIOV2_UPSTREAM_REPO}) currently unreachable — check network connection!"
+    fi
+  else
+    warn "'git' is not installed yet (included in base package plan)."
+  fi
+}
+
+# --- Interactive Module Selection -------------------------------------------------
+ask_yes_no() {
+  local prompt="$1"
+  local default_ans="$2" # y or n
+  local reply=""
+  if [[ "${AUTO_YES}" -eq 1 ]]; then
+    [[ "${default_ans}" == "y" ]]
+    return
+  fi
+  if [[ "${default_ans}" == "y" ]]; then
+    read -r -p "${prompt} [Y/n]: " reply
+    reply="${reply:-y}"
+  else
+    read -r -p "${prompt} [y/N]: " reply
+    reply="${reply:-n}"
+  fi
+  [[ "${reply}" =~ ^[JjYy]$ ]]
+}
+
+select_modules() {
+  if [[ "${NON_INTERACTIVE}" -eq 1 || "${CHECK_ONLY}" -eq 1 ]]; then
+    return
+  fi
+
+  step "3. Modular App Selection"
+  info "The foundation (hardware tools, GPIO permissions, aiov2_ctl CLI & tray GUI) is always checked/installed."
+  info "Select which optional AIO v2 app modules you want to install:"
+  echo ""
+
+  if ask_yes_no "  [1/4] RTL-SDR & SDR++ (rtl-sdr, DVB-T blacklist, sdrpp-brown)" "y"; then WITH_SDR=1; fi
+  if ask_yes_no "  [2/4] GPS & PyGPSClient (gpsd without auto-scan, pygpsclient)" "y"; then WITH_GPS=1; fi
+  if ask_yes_no "  [3/4] ADS-B Flight Tracking (readsb + tar1090, autostart OFF)" "n"; then WITH_ADSB=1; fi
+  if ask_yes_no "  [4/4] LoRa / Meshtastic (meshtastic-mui, autostart OFF)" "n"; then WITH_LORA=1; fi
+}
+
+# --- Check whether an APT package has a valid installation candidate -----
+apt_has_candidate() {
+  local pkg="$1"
+  local cand
+  cand="$(apt-cache policy "${pkg}" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+  [[ -n "${cand}" && "${cand}" != "(none)" ]]
+}
+
+# --- Build dynamic package list for the current OS -------------------
+declare -a APT_PACKAGES=()
+declare -a MISSING_OPTIONAL=()
+NEED_PIP_PYSTRAY=0
+NEED_PIPX_PYGPSCLIENT=0
+
+build_package_plan() {
+  step "4. Build package plan for ${OS_ID} (${OS_CODENAME})"
+
+  local base_pkgs=(
+    git curl i2c-tools pciutils usbutils nvme-cli hdparm
+    build-essential dkms pinctrl
+    python3 python3-pyqt6 python3-pil python3-gpiod
+  )
+
+  for p in "${base_pkgs[@]}"; do
+    if apt_has_candidate "${p}"; then
+      APT_PACKAGES+=("${p}")
+    else
+      warn "Base package '${p}' has no APT candidate (check repos / apt update)."
+    fi
+  done
+
+  # python3-pystray: Prefer native APT package (available on Parrot 7.5 / Trixie!)
+  if apt_has_candidate "python3-pystray"; then
+    APT_PACKAGES+=("python3-pystray")
+    ok "python3-pystray is natively available via APT (no pip workaround needed)."
+  else
+    NEED_PIP_PYSTRAY=1
+    warn "python3-pystray not found via APT — scheduling pipx/user fallback."
+  fi
+
+  # Optional Module 1: SDR
+  if [[ "${WITH_SDR}" -eq 1 ]]; then
+    for p in rtl-sdr sdrpp-brown; do
+      if apt_has_candidate "${p}"; then
+        APT_PACKAGES+=("${p}")
+      else
+        MISSING_OPTIONAL+=("${p} (SDR)")
+      fi
+    done
+  fi
+
+  # Optional Module 2: GPS
+  if [[ "${WITH_GPS}" -eq 1 ]]; then
+    for p in gpsd gpsd-clients; do
+      if apt_has_candidate "${p}"; then
+        APT_PACKAGES+=("${p}")
+      else
+        MISSING_OPTIONAL+=("${p} (GPS)")
+      fi
+    done
+    if apt_has_candidate "pygpsclient"; then
+      APT_PACKAGES+=("pygpsclient")
+    else
+      NEED_PIPX_PYGPSCLIENT=1
+      if apt_has_candidate "pipx"; then
+        APT_PACKAGES+=("pipx")
+      fi
+      info "pygpsclient not available via APT — will install cleanly isolated via pipx."
+    fi
+  fi
+
+  # Optional Module 3: ADS-B
+  if [[ "${WITH_ADSB}" -eq 1 ]]; then
+    for p in readsb tar1090; do
+      if apt_has_candidate "${p}"; then
+        APT_PACKAGES+=("${p}")
+      else
+        MISSING_OPTIONAL+=("${p} (ADS-B)")
+      fi
+    done
+  fi
+
+  # Optional Module 4: LoRa / Meshtastic
+  if [[ "${WITH_LORA}" -eq 1 ]]; then
+    for p in meshtastic-mui meshtasticd; do
+      if apt_has_candidate "${p}"; then
+        APT_PACKAGES+=("${p}")
+      else
+        MISSING_OPTIONAL+=("${p} (LoRa/Meshtastic)")
+      fi
+    done
+  fi
+
+  info "Planned APT packages (${#APT_PACKAGES[@]}): ${APT_PACKAGES[*]}"
+  if [[ ${#MISSING_OPTIONAL[@]} -gt 0 ]]; then
+    warn "Not found in current APT repos (will be skipped): ${MISSING_OPTIONAL[*]}"
+    warn "Note: Packages like sdrpp-brown, tar1090, or meshtastic-mui may require the ak-rex / HackerGadgets APT repo."
+  fi
+}
+
+# --- Theoretical Dry-Run (--dry-run) via apt-get --simulate ----------------
+run_dry_run_simulation() {
+  step "5. THEORETICAL DRY-RUN (NOTHING will be installed or modified!)"
+
+  if [[ ${#APT_PACKAGES[@]} -eq 0 ]]; then
+    err "No APT packages in plan — please run 'sudo apt update' first."
+    exit 1
+  fi
+
+  info "Simulating APT dependency resolution via 'apt-get install --simulate'..."
+  if apt-get install --simulate --no-install-recommends "${APT_PACKAGES[@]}"; then
+    ok "APT simulation SUCCESSFUL: Zero broken dependencies or package conflicts found!"
+  else
+    err "APT simulation FAILED! Review conflicts above before running the real install."
+    exit 1
+  fi
+
+  echo ""
+  info "Planned actions during a real run (without --dry-run):"
+  echo "  • Ensure CM5 GPIO udev rule: ${UDEV_RULE_FILE} (gpiomem* & gpiochip* -> group gpio)"
+  echo "  • Add user '${USER}' to hardware groups (gpio, dialout, i2c, spi, plugdev)"
+  echo "  • Clone/update upstream: ${AIOV2_UPSTREAM_REPO} -> ${AIOV2_CLONE_DIR}"
+  echo "  • Install via: sudo python3 ./aiov2_ctl.py --install"
+  echo "  • Configure boot rails: USB=on (for AC1200), GPS/SDR/LORA=off (battery-saving)"
+  echo "  • Create non-root tray autostart: ~/.config/autostart/aiov2_ctl.desktop"
+  [[ "${WITH_SDR}"  -eq 1 ]] && echo "  • SDR: Write DVB-T blacklist (${RTL_BLACKLIST_FILE})"
+  [[ "${WITH_GPS}"  -eq 1 ]] && echo "  • GPS: Disable gpsd boot autostart & USBAUTO (no boot-time USB/pin scan)"
+  [[ "${WITH_ADSB}" -eq 1 ]] && echo "  • ADS-B: Disable readsb.service autostart (keeps SDR off at boot)"
+  [[ "${WITH_LORA}" -eq 1 ]] && echo "  • LoRa: Disable meshtasticd.service autostart (prevents TX without antenna)"
+  echo ""
+  ok "Dry-run complete. ZERO files were modified."
+  info "To perform the actual installation, re-run the same command WITHOUT '--dry-run'."
+}
+
+# --- Actual Installation -------------------------------------------------------
+configure_gpio_permissions() {
+  step "5. Configure CM5 GPIO Permissions (udev) & User Groups"
+
+  sudo groupadd -f gpio
+  sudo tee "${UDEV_RULE_FILE}" >/dev/null <<'EOF'
+# ClockworkPi uConsole CM5 (RP1) — Non-root GPIO & pinctrl access for group "gpio"
+SUBSYSTEM=="rpi-gpiomem", KERNEL=="gpiomem*", GROUP="gpio", MODE="0660"
+KERNEL=="gpiomem*", GROUP="gpio", MODE="0660"
+SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"
+EOF
+
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger
+
+  for grp in gpio dialout i2c spi plugdev; do
+    if getent group "${grp}" >/dev/null 2>&1; then
+      if ! id -nG "${USER}" | tr ' ' '\n' | grep -qx "${grp}"; then
+        sudo usermod -aG "${grp}" "${USER}"
+        NEEDS_REBOOT=1
+        info "Added user '${USER}' to group '${grp}'."
+      fi
+    fi
+  done
+
+  ok "GPIO udev rule active (no unsafe SUID bit on pinctrl needed)."
+}
+
+install_packages() {
+  step "6. Install Packages (APT)"
+
+  sudo apt-get update
+  sudo apt-get install -y "${APT_PACKAGES[@]}"
+
+  if [[ "${NEED_PIP_PYSTRAY}" -eq 1 ]]; then
+    warn "Installing pystray fallback via pip3 (--user)..."
+    sudo apt-get install -y python3-pip
+    pip3 install --user --break-system-packages pystray
+  fi
+
+  if [[ "${NEED_PIPX_PYGPSCLIENT}" -eq 1 ]] && command -v pipx >/dev/null 2>&1; then
+    info "Installing PyGPSClient cleanly isolated via pipx..."
+    pipx ensurepath || true
+    pipx install pygpsclient || warn "pipx install pygpsclient failed — please check manually."
+  fi
+
+  ok "All selected packages have been installed."
+}
+
+install_aiov2_ctl() {
+  step "7. Install Latest Official aiov2_ctl"
+
+  if [[ -d "${AIOV2_CLONE_DIR}/.git" ]]; then
+    info "Updating existing repo in ${AIOV2_CLONE_DIR}..."
+    git -C "${AIOV2_CLONE_DIR}" pull --ff-only
+  else
+    info "Cloning ${AIOV2_UPSTREAM_REPO} into ${AIOV2_CLONE_DIR}..."
+    git clone "${AIOV2_UPSTREAM_REPO}" "${AIOV2_CLONE_DIR}"
+  fi
+
+  (
+    cd "${AIOV2_CLONE_DIR}"
+    sudo python3 ./aiov2_ctl.py --install
+  )
+
+  # Ensure non-root LXQt/XDG tray autostart
+  mkdir -p "${HOME}/.config/autostart"
+  cat > "${HOME}/.config/autostart/aiov2_ctl.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AIO v2 Control Panel
+Comment=Hacker Gadgets uConsole AIO v2 Power Rails & Telemetry
+Exec=/usr/local/bin/aiov2_ctl --gui
+Icon=hardware
+Terminal=false
+Categories=System;Utility;
+EOF
+
+  ok "aiov2_ctl & non-root tray autostart configured."
+}
+
+configure_battery_friendly_defaults() {
+  step "8. Battery-Friendly Boot Defaults & Service Configuration"
+
+  # Boot rails: Internal USB rail ON (for AC1200 in Step 5), RF modules OFF
+  if command -v aiov2_ctl >/dev/null 2>&1; then
+    sudo aiov2_ctl --boot-rail USB on  || true
+    sudo aiov2_ctl --boot-rail GPS off || true
+    sudo aiov2_ctl --boot-rail LORA off || true
+    sudo aiov2_ctl --boot-rail SDR off || true
+    sudo aiov2_ctl USB on || true
+    ok "Boot rails configured: USB=on (AC1200), GPS/SDR/LORA=off."
+  fi
+
+  # SDR: Blacklist DVB-T kernel modules
+  if [[ "${WITH_SDR}" -eq 1 ]]; then
+    sudo tee "${RTL_BLACKLIST_FILE}" >/dev/null <<'EOF'
+blacklist dvb_usb_rtl28xxu
+blacklist rtl2832
+blacklist rtl2830
+EOF
+    ok "RTL-SDR DVB-T blacklist written (${RTL_BLACKLIST_FILE})."
+  fi
+
+  # GPS: Disable gpsd boot auto-scan & autostart (prevents USB/pin conflicts)
+  if [[ "${WITH_GPS}" -eq 1 ]]; then
+    if [[ -f /etc/default/gpsd ]]; then
+      sudo sed -i 's/^USBAUTO=.*/USBAUTO="false"/' /etc/default/gpsd || true
+    fi
+    sudo systemctl disable --now gpsd.service gpsd.socket 2>/dev/null || true
+    ok "gpsd autostart & USBAUTO disabled (starts on demand only)."
+  fi
+
+  # ADS-B: Disable readsb autostart
+  if [[ "${WITH_ADSB}" -eq 1 ]]; then
+    sudo systemctl disable --now readsb.service 2>/dev/null || true
+    ok "readsb.service autostart disabled (SDR stays off at boot)."
+  fi
+
+  # LoRa: Disable meshtasticd autostart (RF safety without antenna!)
+  if [[ "${WITH_LORA}" -eq 1 ]]; then
+    sudo systemctl disable --now meshtasticd.service 2>/dev/null || true
+    ok "meshtasticd.service autostart disabled (start only after attaching antenna & 'aiov2_ctl LORA on')."
+  fi
+}
+
+print_summary() {
+  step "Done!"
+  ok "Installation for ${OS_ID} (${OS_CODENAME}) complete."
+  echo ""
+  echo "Useful commands (as regular user, WITHOUT sudo):"
+  echo "  aiov2_ctl --status              # Show status of all 4 power rails"
+  echo "  aiov2_ctl --boot-rails-status   # Verify saved boot defaults"
+  echo "  aiov2_ctl SDR on  / SDR off     # Toggle RTL-SDR rail on/off"
+  echo "  aiov2_ctl GPS on  / GPS off     # Toggle GPS rail on/off"
+  echo "  aiov2_ctl LORA on / LORA off    # Toggle LoRa rail (ONLY with 868 MHz antenna!)"
+  echo ""
+  if [[ "${NEEDS_REBOOT}" -eq 1 ]]; then
+    warn "New hardware groups were added -> please reboot once now (sudo reboot)!"
+  else
+    info "Test directly: aiov2_ctl --status"
+  fi
+}
+
+main() {
+  parse_args "$@"
+  require_non_root_user
+  detect_os
+  preflight_checks
+
+  if [[ "${CHECK_ONLY}" -eq 1 ]]; then
+    ok "Diagnostics check complete."
+    exit 0
+  fi
+
+  select_modules
+  build_package_plan
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    run_dry_run_simulation
+    exit 0
+  fi
+
+  configure_gpio_permissions
+  install_packages
+  install_aiov2_ctl
+  configure_battery_friendly_defaults
+  print_summary
+}
+
+main "$@"
