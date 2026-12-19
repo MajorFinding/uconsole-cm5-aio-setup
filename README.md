@@ -67,5 +67,3 @@ sudo apt update
 | `--with-lora` | Installs `meshtastic-mui` / `meshtasticd` (autostart disabled for RF safety) |
 | `--all` | Selects all 4 optional modules |
 | `--no-apps` | Installs foundation only (`aiov2_ctl`, hardware tools & GPIO permissions) |
-
----
