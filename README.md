@@ -67,18 +67,3 @@ sudo apt update
 | `--with-lora` | Automatically adds the official Meshtastic OBS repo (`Debian_13`/`Debian_12`) & installs `meshtasticd` + `meshtastic-mui` (autostart disabled for RF safety) |
 | `--all` | Selects all 4 optional modules |
 | `--no-apps` | Installs foundation only (`aiov2_ctl`, hardware tools & GPIO permissions) |
-
----
-
-## Initial Publish to GitHub (`majorfinding/uconsole-cm5-aio-setup`)
-
-1. Create a new public repository named **`uconsole-cm5-aio-setup`** at **https://github.com/new** (leave README unchecked).
-2. Run locally in the folder containing `install.sh` and `README.md`:
-```bash
-git init -b main
-chmod +x install.sh
-git add install.sh README.md
-git commit -m "Initial modular AIO v2 installer with dry-run support"
-git remote add origin https://github.com/majorfinding/uconsole-cm5-aio-setup.git
-git push -u origin main
-```
