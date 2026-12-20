@@ -2,6 +2,8 @@
 
 Modular, OS-aware installation and diagnostics script for the **Hacker Gadgets AIO v2 Board** on the **ClockworkPi uConsole with Raspberry Pi CM5 Lite**.
 
+Support my work here: https://linktr.ee/majorfinding
+
 Tested and optimized for:
 - **Parrot Security OS 7.5 (`echo` / Debian 13 base, ARM64)**
 - **Debian 13 (`trixie`, ARM64)**
@@ -9,12 +11,10 @@ Tested and optimized for:
 ## Why a Dedicated Setup Repo (Instead of a Fork)?
 
 - **Always up-to-date upstream `aiov2_ctl`:** The script clones or updates the official `hackergadgets/aiov2_ctl` repository directly — no stale fork to rebase manually.
-- **Theoretical preflight (`--dry-run`):** Checks OS, CM5 `gpiomem*` permissions, user groups, GitHub reachability, and simulates **all** APT packages upfront via `apt-get install --simulate`
-- without touching a single file.
+- **Theoretical preflight (`--dry-run`):** Checks OS, CM5 `gpiomem*` permissions, user groups, GitHub reachability, and simulates **all** APT packages upfront via `apt-get install --simulate` without touching a single file.
 - **Clean CM5 GPIO access without Root GUI or SUID hacks:** Installs the proper `udev` rule for `/dev/gpiomem*` (`rpi-gpiomem`) + `gpio` group. No unsafe `chmod u+s /usr/bin/pinctrl` and no brittle `sudoers.d` rules.
 - **Native Debian/Parrot packages first:** Uses native APT packages `pinctrl`, `python3-pyqt6`, `python3-pil`, and `python3-pystray` on Parrot 7.5 (`echo`) / Debian 13 instead of global `pip --break-system-packages` overrides.
-- **Modular app selection & battery savings:** SDR++, GPS (PyGPSClient), ADS-B (tar1090), and LoRa (Meshtastic) can be enabled individually;
-- background daemons (`gpsd`, `readsb`, `meshtasticd`) are disabled on boot so only the internal USB rail (for the AC1200 Wi-Fi card) stays active at startup.
+- **Modular app selection & battery savings:** SDR++, GPS (PyGPSClient), ADS-B (tar1090), and LoRa (Meshtastic) can be enabled individually; background daemons (`gpsd`, `readsb`, `meshtasticd`) are disabled on boot so only the internal USB rail (for the AC1200 Wi-Fi card) stays active at startup.
 
 ---
 
@@ -64,6 +64,21 @@ sudo apt update
 | `--with-sdr` | Installs `rtl-sdr`, `sdrpp-brown` (if in repo) + DVB-T blacklist |
 | `--with-gps` | Installs `gpsd`, `gpsd-clients`, `pygpsclient` (disables `gpsd` auto-scan) |
 | `--with-adsb` | Installs `readsb` + `tar1090` (autostart disabled to save battery) |
-| `--with-lora` | Installs `meshtastic-mui` / `meshtasticd` (autostart disabled for RF safety) |
+| `--with-lora` | Automatically adds the official Meshtastic OBS repo (`Debian_13`/`Debian_12`) & installs `meshtasticd` + `meshtastic-mui` (autostart disabled for RF safety) |
 | `--all` | Selects all 4 optional modules |
 | `--no-apps` | Installs foundation only (`aiov2_ctl`, hardware tools & GPIO permissions) |
+
+---
+
+## Initial Publish to GitHub (`majorfinding/uconsole-cm5-aio-setup`)
+
+1. Create a new public repository named **`uconsole-cm5-aio-setup`** at **https://github.com/new** (leave README unchecked).
+2. Run locally in the folder containing `install.sh` and `README.md`:
+```bash
+git init -b main
+chmod +x install.sh
+git add install.sh README.md
+git commit -m "Initial modular AIO v2 installer with dry-run support"
+git remote add origin https://github.com/majorfinding/uconsole-cm5-aio-setup.git
+git push -u origin main
+```
