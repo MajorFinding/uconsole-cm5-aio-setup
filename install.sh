@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
-# 20.12.2026 3
+# 20.12.2026 4
 # Key advantages over manual forum guides:
 #  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
 #  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
@@ -375,24 +375,17 @@ build_package_plan() {
     fi
   fi
 
-  # Optional Module 2: GPS
+  # Optional Module 2: GPS (install pygpsclient cleanly via pipx instead of buggy logname .deb)
   if [[ "${WITH_GPS}" -eq 1 ]]; then
-    for p in gpsd gpsd-clients; do
+    for p in gpsd gpsd-clients python3-tk python3-pil.imagetk pipx; do
       if apt_has_candidate "${p}"; then
         APT_PACKAGES+=("${p}")
       else
         MISSING_OPTIONAL+=("${p} (GPS)")
       fi
     done
-    if apt_has_candidate "pygpsclient"; then
-      APT_PACKAGES+=("pygpsclient")
-    else
-      NEED_PIPX_PYGPSCLIENT=1
-      if apt_has_candidate "pipx"; then
-        APT_PACKAGES+=("pipx")
-      fi
-      info "pygpsclient not available via APT — will install cleanly isolated via pipx."
-    fi
+    NEED_PIPX_PYGPSCLIENT=1
+    info "PyGPSClient will be installed cleanly isolated via pipx + python3-tk (avoids the logname bug in the ak-rex .deb under LXQt/RDP)."
   fi
 
   # Optional Module 3: ADS-B
@@ -497,6 +490,15 @@ EOF
 install_packages() {
   step "6. Install Packages (APT)"
 
+  # Clean up any previously half-configured ak-rex pygpsclient .deb (logname bug)
+  if [[ "${WITH_GPS}" -eq 1 ]]; then
+    local pygps_state
+    pygps_state="$(dpkg-query -W -f='${Status}' pygpsclient 2>/dev/null || true)"
+    if [[ -n "${pygps_state}" && "${pygps_state}" != "deinstall ok config-files" ]]; then
+      sudo apt-get purge -y pygpsclient 2>/dev/null || sudo dpkg --purge --force-remove-reinstreq pygpsclient 2>/dev/null || true
+    fi
+  fi
+
   if [[ "${APT_UPDATED}" -eq 0 ]]; then
     sudo apt-get update
     APT_UPDATED=1
@@ -512,7 +514,24 @@ install_packages() {
   if [[ "${NEED_PIPX_PYGPSCLIENT}" -eq 1 ]] && command -v pipx >/dev/null 2>&1; then
     info "Installing PyGPSClient cleanly isolated via pipx..."
     pipx ensurepath || true
-    pipx install pygpsclient || warn "pipx install pygpsclient failed — please check manually."
+    if [[ -x "${HOME}/.local/bin/pygpsclient" ]]; then
+      pipx upgrade pygpsclient || true
+    else
+      pipx install pygpsclient || warn "pipx install pygpsclient failed — please check manually."
+    fi
+    if [[ -x "${HOME}/.local/bin/pygpsclient" ]]; then
+      mkdir -p "${HOME}/.local/share/applications"
+      cat > "${HOME}/.local/share/applications/pygpsclient.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=PyGPSClient
+Comment=GNSS / GPS Diagnostic & Tracking GUI
+Exec=${HOME}/.local/bin/pygpsclient
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;Science;
+EOF
+    fi
   fi
 
   ok "All selected packages have been installed."
@@ -584,7 +603,7 @@ EOF
 
   # ADS-B: Disable readsb autostart
   if [[ "${WITH_ADSB}" -eq 1 ]]; then
-    sudo systemctl disable --now readsb.service 2>/dev/null || true
+    sudo systemctl disable --now readsb.service tar1090.service 2>/dev/null || true
     ok "readsb.service autostart disabled (SDR stays off at boot)."
   fi
 
