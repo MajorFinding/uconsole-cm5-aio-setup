@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modularer Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Zielsysteme: Parrot Security OS (z. B. 7.5 "echo" / Debian 13 Basis) & Debian 13 (Trixie)
-# 20.12.2026
+# 20.12.2026 2
 # Vorteile gegenüber manuellen Foren-Guides:
 #  - Automatische OS- & Debian-Basis-Erkennung (Parrot "echo" -> Debian 13 / Trixie)
 #  - Echter --dry-run Testlauf (apt-get install --simulate) vor jeder Änderung
@@ -35,6 +35,8 @@ AIOV2_UPSTREAM_REPO="https://github.com/hackergadgets/aiov2_ctl.git"
 AIOV2_CLONE_DIR="${HOME}/aiov2_ctl"
 UDEV_RULE_FILE="/etc/udev/rules.d/99-uconsole-gpio.rules"
 RTL_BLACKLIST_FILE="/etc/modprobe.d/blacklist-rtlsdr.conf"
+MESHTASTIC_KEYRING="/usr/share/keyrings/meshtastic-obs-archive-keyring.gpg"
+MESHTASTIC_LIST_FILE="/etc/apt/sources.list.d/meshtastic-obs.list"
 
 DRY_RUN=0
 CHECK_ONLY=0
@@ -51,6 +53,10 @@ OS_ID="unknown"
 OS_VERSION="unknown"
 OS_CODENAME="unknown"
 DEBIAN_BASE="unknown"
+MESHTASTIC_OBS_DIST="Debian_13"
+MESHTASTIC_REPO_BASE="https://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13"
+NEED_MESHTASTIC_REPO=0
+APT_UPDATED=0
 NEEDS_REBOOT=0
 
 usage() {
@@ -137,6 +143,13 @@ detect_os() {
       fi
       ;;
   esac
+
+  case "${DEBIAN_BASE}" in
+    debian13-trixie)   MESHTASTIC_OBS_DIST="Debian_13" ;;
+    debian12-bookworm) MESHTASTIC_OBS_DIST="Debian_12" ;;
+    *)                 MESHTASTIC_OBS_DIST="Debian_13" ;;
+  esac
+  MESHTASTIC_REPO_BASE="https://download.opensuse.org/repositories/network:/Meshtastic:/beta/${MESHTASTIC_OBS_DIST}"
 
   info "Benutzer:     ${USER} (Gruppen: $(id -nG))"
   info "Distribution: ${OS_ID} — ${OS_VERSION} (Codename: ${OS_CODENAME})"
@@ -248,6 +261,56 @@ apt_has_candidate() {
   [[ -n "${cand}" && "${cand}" != "(none)" ]]
 }
 
+# --- Offizielles Meshtastic OBS APT-Repository einbinden ---
+ensure_meshtastic_repo() {
+  if [[ "${WITH_LORA}" -ne 1 ]]; then
+    return
+  fi
+
+  if apt_has_candidate "meshtasticd"; then
+    ok "Paket 'meshtasticd' ist bereits in deinen APT-Quellen verfügbar."
+    return
+  fi
+
+  NEED_MESHTASTIC_REPO=1
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    if command -v curl >/dev/null 2>&1; then
+      if curl -fsSI --connect-timeout 8 "${MESHTASTIC_REPO_BASE}/Release.key" >/dev/null 2>&1; then
+        ok "Offizielles Meshtastic OBS-Repo (${MESHTASTIC_OBS_DIST}) erreichbar: ${MESHTASTIC_REPO_BASE}"
+      else
+        warn "Offizielles Meshtastic OBS-Repo (${MESHTASTIC_REPO_BASE}) aktuell nicht erreichbar – Internetverbindung prüfen!"
+      fi
+    fi
+    info "Dry-Run: Das offizielle Meshtastic OBS-Repo (${MESHTASTIC_OBS_DIST}) ist noch nicht hinterlegt und wird im Testlauf NICHT geschrieben. Bei der echten Installation richtet das Skript es automatisch ein und installiert 'meshtasticd' + 'meshtastic-mui'."
+    return
+  fi
+
+  step "Offizielles Meshtastic OBS APT-Repository einbinden"
+  if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y curl ca-certificates gnupg
+  fi
+
+  sudo install -d -m 0755 /usr/share/keyrings
+  curl -fsSL "${MESHTASTIC_REPO_BASE}/Release.key" \
+    | gpg --dearmor \
+    | sudo tee "${MESHTASTIC_KEYRING}" >/dev/null
+  sudo chmod 644 "${MESHTASTIC_KEYRING}"
+  printf 'deb [signed-by=%s] %s/ /\n' "${MESHTASTIC_KEYRING}" "${MESHTASTIC_REPO_BASE}" \
+    | sudo tee "${MESHTASTIC_LIST_FILE}" >/dev/null
+
+  sudo apt-get update
+  APT_UPDATED=1
+
+  if apt_has_candidate "meshtasticd"; then
+    NEED_MESHTASTIC_REPO=0
+    ok "Offizielles Meshtastic OBS-Repo (${MESHTASTIC_OBS_DIST}) erfolgreich eingerichtet ('meshtasticd' verfügbar)."
+  else
+    warn "Meshtastic OBS-Repo wurde eingetragen, aber 'meshtasticd' hat weiterhin keinen Kandidaten – Repo/Netzwerk prüfen."
+  fi
+}
+
 # --- Dynamische Paketliste für aktuelles OS zusammenstellen -------------------
 declare -a APT_PACKAGES=()
 declare -a MISSING_OPTIONAL=()
@@ -355,15 +418,15 @@ build_package_plan() {
       MISSING_OPTIONAL+=("meshtasticd (LoRa/Meshtastic)")
       if apt_has_candidate "meshtastic-mui"; then
         MISSING_OPTIONAL+=("meshtastic-mui (LoRa/Meshtastic -> meshtasticd)")
-        warn "meshtastic-mui übersprungen: Paket 'meshtasticd' fehlt in deinen APT-Quellen (benötigt das offizielle Meshtastic Debian_13 OBS-Repo)."
+        warn "Im Dry-Run vorerst übersprungen (meshtasticd folgt nach automatischer Einrichtung des offiziellen Meshtastic ${MESHTASTIC_OBS_DIST} OBS-Repos)."
       fi
     fi
   fi
 
   info "Geplante APT-Pakete (${#APT_PACKAGES[@]}): ${APT_PACKAGES[*]}"
   if [[ ${#MISSING_OPTIONAL[@]} -gt 0 ]]; then
-    warn "Nicht im aktuellen APT-Repo gefunden (werden übersprungen): ${MISSING_OPTIONAL[*]}"
-    warn "Hinweis: Pakete wie sdrpp-brown, tar1090 oder meshtasticd benötigen ggf. das ak-rex / HackerGadgets bzw. Meshtastic APT-Repo."
+    warn "Noch nicht im aktuellen APT-Cache (im Dry-Run übersprungen): ${MISSING_OPTIONAL[*]}"
+    warn "Hinweis: Pakete wie sdrpp-brown/tar1090 nutzen das ak-rex APT-Repo; meshtasticd wird beim echten Lauf automatisch aus dem offiziellen Meshtastic OBS-Repo bezogen."
   fi
 }
 
@@ -395,6 +458,7 @@ run_dry_run_simulation() {
   [[ "${WITH_SDR}"  -eq 1 ]] && echo "  • SDR: DVB-T-Blacklist (${RTL_BLACKLIST_FILE}) anlegen"
   [[ "${WITH_GPS}"  -eq 1 ]] && echo "  • GPS: gpsd Boot-Autostart & USBAUTO deaktivieren (kein Pin-/USB-Scan beim Boot)"
   [[ "${WITH_ADSB}" -eq 1 ]] && echo "  • ADS-B: readsb.service Autostart deaktivieren (SDR bleibt beim Boot aus)"
+  [[ "${WITH_LORA}" -eq 1 && "${NEED_MESHTASTIC_REPO}" -eq 1 ]] && echo "  • LoRa: Offizielles Meshtastic OBS-Repo (${MESHTASTIC_OBS_DIST}) + GPG-Key einrichten & meshtasticd + meshtastic-mui installieren"
   [[ "${WITH_LORA}" -eq 1 ]] && echo "  • LoRa: meshtasticd.service Autostart deaktivieren (kein Senden ohne Antenne)"
   echo ""
   ok "Dry-Run abgeschlossen. Es wurden KEINE Dateien verändert."
@@ -432,7 +496,10 @@ EOF
 install_packages() {
   step "6. Pakete installieren (APT)"
 
-  sudo apt-get update
+  if [[ "${APT_UPDATED}" -eq 0 ]]; then
+    sudo apt-get update
+    APT_UPDATED=1
+  fi
   sudo apt-get install -y "${APT_PACKAGES[@]}"
 
   if [[ "${NEED_PIP_PYSTRAY}" -eq 1 ]]; then
@@ -557,6 +624,7 @@ main() {
   fi
 
   select_modules
+  ensure_meshtastic_repo
   build_package_plan
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
