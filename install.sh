@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
-# 20.12.2026 2
+# 20.12.2026 3
 # Key advantages over manual forum guides:
 #  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
 #  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
@@ -257,7 +257,7 @@ select_modules() {
 apt_has_candidate() {
   local pkg="$1"
   local cand
-  cand="$(apt-cache policy "${pkg}" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')"
+  cand="$(LC_ALL=C apt-cache policy "${pkg}" 2>/dev/null | awk '/Candidate:/ && !f {print $2; f=1}')"
   [[ -n "${cand}" && "${cand}" != "(none)" ]]
 }
 
@@ -362,11 +362,12 @@ build_package_plan() {
 
     # Parrot echo-backports fix: if installed libasound2t64 is newer than default candidate, pin matching libasound2-dev
     if apt_has_candidate "sdrpp-brown"; then
-      local alsa_inst alsa_dev_cand
-      alsa_inst="$(dpkg-query -W -f='${Status}|${Version}\n' libasound2t64 2>/dev/null | awk -F'|' '$1 == "install ok installed" {print $2; exit}' || true)"
-      alsa_dev_cand="$(apt-cache policy libasound2-dev 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)"
-      if [[ -n "${alsa_inst}" && -n "${alsa_dev_cand}" && "${alsa_inst}" != "${alsa_dev_cand}" ]]; then
-        if apt-cache policy libasound2-dev 2>/dev/null | grep -Fq "${alsa_inst}"; then
+      local alsa_inst alsa_dev_policy alsa_dev_cand
+      alsa_inst="$(LC_ALL=C apt-cache policy libasound2t64 2>/dev/null | awk '/Installed:/ && !f {print $2; f=1}')"
+      alsa_dev_policy="$(LC_ALL=C apt-cache policy libasound2-dev 2>/dev/null || true)"
+      alsa_dev_cand="$(awk '/Candidate:/ && !f {print $2; f=1}' <<< "${alsa_dev_policy}")"
+      if [[ -n "${alsa_inst}" && "${alsa_inst}" != "(none)" && -n "${alsa_dev_cand}" && "${alsa_inst}" != "${alsa_dev_cand}" ]]; then
+        if [[ "${alsa_dev_policy}" == *"${alsa_inst}"* ]]; then
           APT_PACKAGES+=("libasound2-dev=${alsa_inst}")
           ok "ALSA backports detected: pinning 'libasound2-dev=${alsa_inst}' to match installed libasound2t64 (avoids sdrpp-brown conflict)."
         fi
