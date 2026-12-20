@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
-# 20.12.2026 4
+# 20.12.2026 5
 # Key advantages over manual forum guides:
 #  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
 #  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
@@ -322,7 +322,7 @@ build_package_plan() {
 
   local base_pkgs=(
     git curl i2c-tools pciutils usbutils nvme-cli hdparm
-    build-essential dkms pinctrl
+    build-essential dkms
     python3 python3-pyqt6 python3-pil
   )
 
@@ -333,6 +333,17 @@ build_package_plan() {
       warn "Base package '${p}' has no APT candidate (check repos / apt update)."
     fi
   done
+
+  # pinctrl: Already provided by raspi-utils-core on CM5/RPi images (avoids file overwrite conflict with ak-rex pinctrl)
+  if command -v pinctrl >/dev/null 2>&1; then
+    ok "pinctrl is already available ($(command -v pinctrl)) — skipping duplicate APT package."
+  elif apt_has_candidate "raspi-utils-core"; then
+    APT_PACKAGES+=("raspi-utils-core")
+  elif apt_has_candidate "pinctrl"; then
+    APT_PACKAGES+=("pinctrl")
+  else
+    warn "Neither 'raspi-utils-core' nor 'pinctrl' found as an APT candidate."
+  fi
 
   # Python GPIO bindings: Debian 13 / Parrot 7.5 uses python3-libgpiod (fallback: python3-gpiod)
   if apt_has_candidate "python3-libgpiod"; then
