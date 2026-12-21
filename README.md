@@ -67,3 +67,13 @@ sudo apt update
 | `--with-lora` | Automatically adds the official Meshtastic OBS repo (`Debian_13`/`Debian_12`) & installs `meshtasticd` + `meshtastic-mui` (autostart disabled for RF safety) |
 | `--all` | Selects all 4 optional modules |
 | `--no-apps` | Installs foundation only (`aiov2_ctl`, hardware tools & GPIO permissions) |
+
+---
+
+## Disclaimer
+
+This script modifies system packages, APT repositories, user groups, `udev` rules, and hardware interfaces (GPIO/I2C/SPI/RF). Always review the script, run `./install.sh --dry-run` first, and back up important data before applying changes.
+
+You are solely responsible for operating RF hardware (SDR, LoRa/Meshtastic) in compliance with local regulations and for ensuring proper antennas are connected before transmitting.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
