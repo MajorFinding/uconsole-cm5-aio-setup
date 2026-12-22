@@ -14,7 +14,8 @@ Tested and optimized for:
 - **Theoretical preflight (`--dry-run`):** Checks OS, CM5 `gpiomem*` permissions, user groups, GitHub reachability, and simulates **all** APT packages upfront via `apt-get install --simulate` without touching a single file.
 - **Clean CM5 GPIO access without Root GUI or SUID hacks:** Installs the proper `udev` rule for `/dev/gpiomem*` (`rpi-gpiomem`) + `gpio` group. No unsafe `chmod u+s /usr/bin/pinctrl` and no brittle `sudoers.d` rules.
 - **Native Debian/Parrot packages first:** Uses native APT packages `pinctrl`, `python3-pyqt6`, `python3-pil`, and `python3-pystray` on Parrot 7.5 (`echo`) / Debian 13 instead of global `pip --break-system-packages` overrides.
-- **Modular app selection & battery savings:** SDR++, GPS (PyGPSClient), ADS-B (tar1090), and LoRa (Meshtastic) can be enabled individually; background daemons (`gpsd`, `readsb`, `meshtasticd`) are disabled on boot so only the internal USB rail (for the AC1200 Wi-Fi card) stays active at startup.
+- **Modular app selection & battery savings:** SDR++, GPS (`gps-client`), ADS-B (`adsb-radar`), and LoRa (Meshtastic) can be enabled individually; both `gps-client` and `adsb-radar` are lightweight native C apps requiring zero background daemons, while `gpsd` and `meshtasticd` remain disabled on boot so only the internal USB rail (for the AC1200 Wi-Fi card) stays active at startup.
+- **Zero-autostart smart menu launchers (`aio-launch` + Polkit):** Clicking SDR++, GPS Client, ADSB Radar, or Meshtastic in the LXQt Start Menu automatically toggles the required GPIO power rail (and scoped `systemd` service where needed) in the right order—and powers the rail back off when closing the app (with an RF antenna safety popup for LoRa).
 
 ---
 
@@ -51,6 +52,9 @@ sudo apt update
 
 # Foundation only (aiov2_ctl + GPIO permissions, no optional apps):
 ./install.sh --no-apps
+
+# Existing system — add only Polkit rule, RTL-SDR udev rule, aio-launch & Start Menu wrappers:
+./install.sh --launchers-only
 ```
 
 ---
@@ -61,10 +65,11 @@ sudo apt update
 | :--- | :--- |
 | `--dry-run` | Full preflight check + `apt-get install --simulate` (modifies nothing) |
 | `--check` | Hardware, CM5 `gpiomem*`, group & upstream diagnostics only |
-| `--with-sdr` | Installs `rtl-sdr`, `sdrpp-brown` (if in repo) + DVB-T blacklist |
-| `--with-gps` | Installs `gpsd`, `gpsd-clients`, `pygpsclient` (disables `gpsd` auto-scan) |
-| `--with-adsb` | Installs `readsb` + `tar1090` (autostart disabled to save battery) |
-| `--with-lora` | Automatically adds the official Meshtastic OBS repo (`Debian_13`/`Debian_12`) & installs `meshtasticd` + `meshtastic-mui` (autostart disabled for RF safety) |
+| `--launchers-only` | Installs only the scoped Polkit rule, RTL-SDR `udev` rule, CM5 RP1 `gpiochip` fix for `meshtasticd`, `/usr/local/bin/aio-launch` & Start Menu wrappers for already-installed apps |
+| `--with-sdr` | Installs `rtl-sdr`, `sdrpp-brown` (if in repo) + DVB-T blacklist + RTL-SDR `udev` rule |
+| `--with-gps` | Installs native `gps-client` (ak-rex, fallback: `pygpsclient`) + `gpsd` / `gpsd-clients` (autostart & auto-scan disabled) |
+| `--with-adsb` | Installs standalone `adsb-radar` (ak-rex, zero background daemons; fallback: `readsb` + `tar1090`) |
+| `--with-lora` | Automatically adds the official Meshtastic OBS repo (`Debian_13`/`Debian_12`), installs `meshtasticd` + `meshtastic-mui` (`meshtastic-ui` & Web UI), auto-configures CM5 RP1 `gpiochip` & disables autostart for RF safety |
 | `--all` | Selects all 4 optional modules |
 | `--no-apps` | Installs foundation only (`aiov2_ctl`, hardware tools & GPIO permissions) |
 
