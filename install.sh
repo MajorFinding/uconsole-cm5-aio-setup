@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
-# 2026:12:21T23:38
+# 2026:12:22T21:18
 # Key advantages over manual forum guides:
 #  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
 #  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
@@ -77,8 +77,8 @@ Modes:
 
 Modular App Selection (omit these flags for an interactive selection menu):
   --with-sdr       RTL-SDR tools + DVB-T blacklist + SDR++ (sdrpp-brown, if in APT repo)
-  --with-gps       gpsd + gpsd-clients + PyGPSClient (disables gpsd boot auto-scan)
-  --with-adsb      readsb + tar1090 (autostart disabled for maximum battery life)
+  --with-gps       gps-client (native C app, fallback: PyGPSClient) + gpsd (autostart OFF)
+  --with-adsb      adsb-radar (standalone C/LVGL app, fallback: readsb + tar1090)
   --with-lora      Meshtastic (meshtastic-mui / meshtasticd; autostart disabled)
   --all            Select all 4 optional app modules
   --no-apps        Install foundation only (hardware tools, GPIO permissions & aiov2_ctl)
@@ -257,8 +257,8 @@ select_modules() {
   echo ""
 
   if ask_yes_no "  [1/4] RTL-SDR & SDR++ (rtl-sdr, DVB-T blacklist, sdrpp-brown)" "y"; then WITH_SDR=1; fi
-  if ask_yes_no "  [2/4] GPS & PyGPSClient (gpsd without auto-scan, pygpsclient)" "y"; then WITH_GPS=1; fi
-  if ask_yes_no "  [3/4] ADS-B Flight Tracking (readsb + tar1090, autostart OFF)" "n"; then WITH_ADSB=1; fi
+  if ask_yes_no "  [2/4] GPS (gps-client + gpsd without auto-scan)" "y"; then WITH_GPS=1; fi
+  if ask_yes_no "  [3/4] ADS-B Flight Tracking (adsb-radar — standalone, zero background daemons)" "n"; then WITH_ADSB=1; fi
   if ask_yes_no "  [4/4] LoRa / Meshtastic (meshtastic-mui, autostart OFF)" "n"; then WITH_LORA=1; fi
 }
 
@@ -395,28 +395,45 @@ build_package_plan() {
     fi
   fi
 
-  # Optional Module 2: GPS (install pygpsclient cleanly via pipx instead of buggy logname .deb)
+  # Optional Module 2: GPS (prefer native ak-rex gps-client via APT; fallback: PyGPSClient via pipx)
   if [[ "${WITH_GPS}" -eq 1 ]]; then
-    for p in gpsd gpsd-clients python3-tk python3-pil.imagetk pipx; do
+    for p in gpsd gpsd-clients; do
       if apt_has_candidate "${p}"; then
         APT_PACKAGES+=("${p}")
       else
         MISSING_OPTIONAL+=("${p} (GPS)")
       fi
     done
-    NEED_PIPX_PYGPSCLIENT=1
-    info "PyGPSClient will be installed cleanly isolated via pipx + python3-tk (avoids the logname bug in the ak-rex .deb under LXQt/RDP)."
+    if apt_has_candidate "gps-client"; then
+      APT_PACKAGES+=("gps-client")
+      ok "Native gps-client (ak-rex) available via APT — zero Python/pipx overhead needed."
+    else
+      for p in python3-tk python3-pil.imagetk pipx; do
+        if apt_has_candidate "${p}"; then
+          APT_PACKAGES+=("${p}")
+        else
+          MISSING_OPTIONAL+=("${p} (GPS fallback)")
+        fi
+      done
+      NEED_PIPX_PYGPSCLIENT=1
+      info "gps-client not in APT repo — fallback: installing PyGPSClient cleanly isolated via pipx + python3-tk."
+    fi
   fi
 
-  # Optional Module 3: ADS-B
+  # Optional Module 3: ADS-B (prefer standalone ak-rex adsb-radar via APT; fallback: readsb + tar1090)
   if [[ "${WITH_ADSB}" -eq 1 ]]; then
-    for p in readsb tar1090; do
-      if apt_has_candidate "${p}"; then
-        APT_PACKAGES+=("${p}")
-      else
-        MISSING_OPTIONAL+=("${p} (ADS-B)")
-      fi
-    done
+    if apt_has_candidate "adsb-radar"; then
+      APT_PACKAGES+=("adsb-radar")
+      ok "Standalone adsb-radar (ak-rex) available via APT — no readsb/tar1090/lighttpd stack needed."
+    else
+      for p in readsb tar1090; do
+        if apt_has_candidate "${p}"; then
+          APT_PACKAGES+=("${p}")
+        else
+          MISSING_OPTIONAL+=("${p} (ADS-B fallback)")
+        fi
+      done
+    fi
   fi
 
   # Optional Module 4: LoRa / Meshtastic (meshtastic-mui strictly requires meshtasticd)
@@ -440,7 +457,7 @@ build_package_plan() {
   info "Planned APT packages (${#APT_PACKAGES[@]}): ${APT_PACKAGES[*]}"
   if [[ ${#MISSING_OPTIONAL[@]} -gt 0 ]]; then
     warn "Not yet in current APT cache (skipped in dry-run): ${MISSING_OPTIONAL[*]}"
-    warn "Note: sdrpp-brown/tar1090 use the ak-rex APT repo; meshtasticd is fetched automatically from the official Meshtastic OBS repo during a real install."
+    warn "Note: sdrpp-brown/gps-client/adsb-radar use the ak-rex APT repo; meshtasticd is fetched automatically from the official Meshtastic OBS repo during a real install."
   fi
 }
 
@@ -470,9 +487,9 @@ run_dry_run_simulation() {
   echo "  • Configure boot rails: USB=on (for AC1200), GPS/SDR/LORA=off (battery-saving)"
   echo "  • Create non-root tray autostart: ~/.config/autostart/aiov2_ctl.desktop"
   [[ "${WITH_SDR}"  -eq 1 ]] && echo "  • SDR: Write DVB-T blacklist (${RTL_BLACKLIST_FILE})"
-  [[ "${WITH_SDR}"  -eq 1 || "${WITH_ADSB}" -eq 1 ]] && echo "  • RTL-SDR USB permissions: Write udev rule (${RTL_UDEV_RULE_FILE}) for SDR++ & readsb"
+  [[ "${WITH_SDR}"  -eq 1 || "${WITH_ADSB}" -eq 1 ]] && echo "  • RTL-SDR USB permissions: Write udev rule (${RTL_UDEV_RULE_FILE}) for SDR++ & adsb-radar"
   [[ "${WITH_GPS}"  -eq 1 ]] && echo "  • GPS: Disable gpsd boot autostart & USBAUTO (no boot-time USB/pin scan)"
-  [[ "${WITH_ADSB}" -eq 1 ]] && echo "  • ADS-B: Disable readsb.service autostart (keeps SDR off at boot)"
+  [[ "${WITH_ADSB}" -eq 1 ]] && echo "  • ADS-B: Standalone adsb-radar (zero background daemon); disable any legacy readsb/tar1090/lighttpd autostart"
   [[ "${WITH_LORA}" -eq 1 && "${NEED_MESHTASTIC_REPO}" -eq 1 ]] && echo "  • LoRa: Add official Meshtastic OBS repo (${MESHTASTIC_OBS_DIST}) + GPG key & install meshtasticd + meshtastic-mui"
   [[ "${WITH_LORA}" -eq 1 ]] && echo "  • LoRa: Disable meshtasticd.service autostart & configure CM5 RP1 gpiochip in /etc/meshtasticd/config.yaml"
   echo "  • Menu integration: Install Polkit rule (${POLKIT_RULE_FILE}), /usr/local/bin/aio-launch & LXQt .desktop launchers"
@@ -623,10 +640,10 @@ EOF
     ok "gpsd autostart & USBAUTO disabled (starts on demand only)."
   fi
 
-  # ADS-B: Disable readsb autostart
+  # ADS-B: Disable any legacy readsb, tar1090 & lighttpd autostart
   if [[ "${WITH_ADSB}" -eq 1 ]]; then
-    sudo systemctl disable --now readsb.service tar1090.service 2>/dev/null || true
-    ok "readsb.service autostart disabled (SDR stays off at boot)."
+    sudo systemctl disable --now readsb.service tar1090.service lighttpd.service 2>/dev/null || true
+    ok "Any legacy ADS-B services (readsb/tar1090/lighttpd) disabled on boot (adsb-radar uses no daemons)."
   fi
 
   # LoRa: Disable meshtasticd autostart (RF safety without antenna!) & set CM5 RP1 gpiochip
@@ -704,8 +721,8 @@ detect_installed_apps_for_launchers() {
   if [[ "${WITH_SDR}" -eq 0 && "${WITH_GPS}" -eq 0 && "${WITH_ADSB}" -eq 0 && "${WITH_LORA}" -eq 0 ]]; then
     info "Mode --launchers-only: Auto-detecting already installed AIO apps..."
     if command -v sdrpp >/dev/null 2>&1 || command -v rtl_test >/dev/null 2>&1; then WITH_SDR=1; fi
-    if [[ -x "${HOME}/.local/bin/pygpsclient" ]] || command -v pygpsclient >/dev/null 2>&1 || command -v gpsd >/dev/null 2>&1; then WITH_GPS=1; fi
-    if command -v readsb >/dev/null 2>&1 || [[ -d /usr/local/share/tar1090 ]] || [[ -d /usr/share/tar1090 ]]; then WITH_ADSB=1; fi
+    if command -v gps-client >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/pygpsclient" ]] || command -v pygpsclient >/dev/null 2>&1 || command -v gpsd >/dev/null 2>&1; then WITH_GPS=1; fi
+    if command -v adsb-radar >/dev/null 2>&1 || command -v readsb >/dev/null 2>&1 || [[ -d /usr/local/share/tar1090 ]] || [[ -d /usr/share/tar1090 ]]; then WITH_ADSB=1; fi
     if command -v meshtastic-ui >/dev/null 2>&1 || command -v meshtastic-mui >/dev/null 2>&1 || command -v meshtasticd >/dev/null 2>&1; then WITH_LORA=1; fi
   fi
 }
@@ -713,10 +730,10 @@ detect_installed_apps_for_launchers() {
 configure_launchers_and_polkit() {
   step "9. Polkit Rule, RTL-SDR udev Permissions & Smart Menu Launchers (aio-launch)"
 
-  # 1) RTL-SDR USB permissions (udev) for SDR++ & readsb
+  # 1) RTL-SDR USB permissions (udev) for SDR++ & adsb-radar
   if [[ "${WITH_SDR}" -eq 1 || "${WITH_ADSB}" -eq 1 ]]; then
     sudo tee "${RTL_UDEV_RULE_FILE}" >/dev/null <<'EOF'
-# Hacker Gadgets AIO v2 — RTL-SDR USB device permissions (SDR++ & readsb)
+# Hacker Gadgets AIO v2 — RTL-SDR USB device permissions (SDR++ & adsb-radar)
 SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", GROUP="plugdev", MODE="0666"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", GROUP="plugdev", MODE="0666"
 EOF
@@ -734,7 +751,7 @@ EOF
   sudo install -d -m 0755 /etc/polkit-1/rules.d
   sudo tee "${POLKIT_RULE_FILE}" >/dev/null <<'EOF'
 // ClockworkPi uConsole CM5 + AIO v2 — scoped systemd control for group "gpio"
-// Allows start/stop/restart/reset-failed ONLY for readsb, meshtasticd, and gpsd (no general root).
+// Allows start/stop/restart/reset-failed ONLY for readsb, tar1090, lighttpd, meshtasticd, and gpsd (no general root).
 polkit.addRule(function(action, subject) {
     if (action.id == "org.freedesktop.systemd1.manage-units" &&
         subject.isInGroup("gpio")) {
@@ -742,6 +759,8 @@ polkit.addRule(function(action, subject) {
         var verb = action.lookup("verb");
         var allowedUnits = [
             "readsb.service",
+            "tar1090.service",
+            "lighttpd.service",
             "meshtasticd.service",
             "gpsd.service",
             "gpsd.socket"
@@ -754,7 +773,7 @@ polkit.addRule(function(action, subject) {
 });
 EOF
   sudo chmod 0644 "${POLKIT_RULE_FILE}"
-  ok "Polkit rule active (${POLKIT_RULE_FILE} — strictly readsb/meshtasticd/gpsd for group gpio)."
+  ok "Polkit rule active (${POLKIT_RULE_FILE} — strictly readsb/tar1090/lighttpd/meshtasticd/gpsd for group gpio)."
 
   # 3) Smart zero-autostart wrapper: /usr/local/bin/aio-launch
   sudo tee "${AIO_LAUNCH_BIN}" >/dev/null <<'EOF'
@@ -822,7 +841,9 @@ shift || true
 
 case "${cmd}" in
   sdrpp)
+    svc_ctl stop tar1090.service
     svc_ctl stop readsb.service
+    svc_ctl stop lighttpd.service
     rail_set SDR on
     sleep 2
     trap 'rail_set SDR off' EXIT
@@ -834,7 +855,9 @@ case "${cmd}" in
     rail_set GPS on
     sleep 2
     trap 'rail_set GPS off' EXIT
-    if [[ -x "${HOME}/.local/bin/pygpsclient" ]]; then
+    if command -v gps-client >/dev/null 2>&1; then
+      gps-client "$@"
+    elif [[ -x "${HOME}/.local/bin/pygpsclient" ]]; then
       "${HOME}/.local/bin/pygpsclient" "$@"
     else
       pygpsclient "$@"
@@ -846,20 +869,36 @@ case "${cmd}" in
     sleep 2
     svc_ctl start gpsd.socket
     svc_ctl start gpsd.service
-    echo "[OK] GPS + USB rails ON and gpsd running on localhost:2947 (ready for Kismet)."
+    echo "[OK] GPS + USB rails ON and gpsd running on localhost:2947 (ready for Kismet / gps-client)."
     ;;
   adsb)
-    rail_set SDR on
-    sleep 2
-    svc_ctl restart readsb.service
-    if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "http://localhost/tar1090" >/dev/null 2>&1 &
+    if command -v adsb-radar >/dev/null 2>&1; then
+      svc_ctl stop tar1090.service
+      svc_ctl stop readsb.service
+      svc_ctl stop lighttpd.service
+      rail_set SDR on
+      sleep 2
+      trap 'rail_set SDR off' EXIT
+      adsb-radar "$@"
     else
-      echo "[OK] readsb started -> open http://localhost/tar1090"
+      rail_set SDR on
+      sleep 2
+      svc_ctl reset-failed readsb.service
+      svc_ctl restart readsb.service
+      svc_ctl start tar1090.service
+      svc_ctl start lighttpd.service
+      sleep 1
+      if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "http://localhost/tar1090" >/dev/null 2>&1 &
+      else
+        echo "[OK] readsb + tar1090 + lighttpd started -> open http://localhost/tar1090"
+      fi
     fi
     ;;
   adsb-stop)
+    svc_ctl stop tar1090.service
     svc_ctl stop readsb.service
+    svc_ctl stop lighttpd.service
     rail_set SDR off
     ;;
   lora)
@@ -897,7 +936,9 @@ case "${cmd}" in
     fi
     ;;
   off)
+    svc_ctl stop tar1090.service
     svc_ctl stop readsb.service
+    svc_ctl stop lighttpd.service
     svc_ctl stop meshtasticd.service
     svc_ctl stop gpsd.service
     svc_ctl stop gpsd.socket
@@ -908,14 +949,14 @@ case "${cmd}" in
   *)
     cat <<'USAGE'
 Usage: aio-launch <mode>
-  sdrpp      Stop readsb, power SDR ON, launch SDR++, power SDR OFF on exit
-  gps        Stop gpsd, power GPS ON, launch PyGPSClient, power GPS OFF on exit
-  wardrive   Power USB + GPS ON and start gpsd (localhost:2947) for Kismet
-  adsb       Power SDR ON, start readsb & open http://localhost/tar1090
-  adsb-stop  Stop readsb & power SDR OFF (frees RTL-SDR for SDR++)
+  sdrpp      Stop legacy ADS-B services, power SDR ON, launch SDR++, power SDR OFF on exit
+  gps        Stop gpsd, power GPS ON, launch gps-client (or PyGPSClient), power GPS OFF on exit
+  wardrive   Power USB + GPS ON and start gpsd (localhost:2947) for Kismet / gps-client
+  adsb       Power SDR ON, launch adsb-radar (auto SDR OFF on exit; fallback: readsb+tar1090)
+  adsb-stop  Stop legacy readsb/tar1090/lighttpd & power SDR OFF (frees RTL-SDR for SDR++)
   lora       Antenna safety popup -> power LoRa ON, start meshtasticd & meshtastic-ui, power OFF on exit
   lora-web   Antenna safety popup -> power LoRa ON, start meshtasticd & open https://localhost
-  off        Stop readsb/meshtasticd/gpsd & power SDR/GPS/LORA OFF (keeps USB ON)
+  off        Stop readsb/tar1090/lighttpd/meshtasticd/gpsd & power SDR/GPS/LORA OFF (keeps USB ON)
 USAGE
     ;;
 esac
@@ -936,7 +977,7 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=SDR++ (AIO v2)
-Comment=RTL-SDR Receiver (auto-switches SDR rail & stops readsb)
+Comment=RTL-SDR Receiver (auto-switches SDR rail & stops legacy readsb)
 Exec=/usr/local/bin/aio-launch sdrpp
 Icon=sdrpp
 Terminal=false
@@ -945,7 +986,28 @@ EOF
   fi
 
   if [[ "${WITH_GPS}" -eq 1 ]]; then
-    cat > "${app_dir}/pygpsclient.desktop" <<'EOF'
+    if command -v gps-client >/dev/null 2>&1; then
+      local gps_icon="utilities-system-monitor"
+      if [[ -f /usr/share/applications/gps-client.desktop ]]; then
+        local detected_gps_icon
+        detected_gps_icon="$(awk -F= '/^Icon=/{print $2; exit}' /usr/share/applications/gps-client.desktop)"
+        [[ -n "${detected_gps_icon}" ]] && gps_icon="${detected_gps_icon}"
+      fi
+      cat > "${app_dir}/gps-client.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=GPS Client (AIO v2)
+Comment=Native GNSS / GPS Client (auto-switches GPS rail ON/OFF)
+Exec=/usr/local/bin/aio-launch gps
+Icon=${gps_icon}
+Terminal=false
+Categories=Utility;Science;
+EOF
+      if [[ ! -x "${HOME}/.local/bin/pygpsclient" ]] && ! command -v pygpsclient >/dev/null 2>&1; then
+        rm -f "${app_dir}/pygpsclient.desktop"
+      fi
+    else
+      cat > "${app_dir}/pygpsclient.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=PyGPSClient (AIO v2)
@@ -955,29 +1017,57 @@ Icon=utilities-system-monitor
 Terminal=false
 Categories=Utility;Science;
 EOF
+    fi
   fi
 
   if [[ "${WITH_ADSB}" -eq 1 ]]; then
-    cat > "${app_dir}/uconsole-tar1090-start.desktop" <<'EOF'
+    rm -f "${app_dir}/uconsole-tar1090-start.desktop"
+    if command -v adsb-radar >/dev/null 2>&1; then
+      local adsb_icon="network-wireless"
+      if [[ -f /usr/share/applications/adsb-radar.desktop ]]; then
+        local detected_adsb_icon
+        detected_adsb_icon="$(awk -F= '/^Icon=/{print $2; exit}' /usr/share/applications/adsb-radar.desktop)"
+        [[ -n "${detected_adsb_icon}" ]] && adsb_icon="${detected_adsb_icon}"
+      fi
+      cat > "${app_dir}/adsb-radar.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=tar1090 ADS-B (Start)
-Comment=Enable SDR rail, start readsb & open live aircraft map
+Name=ADSB Radar (AIO v2)
+Comment=Standalone 1090 MHz ADS-B Radar (auto-switches SDR rail ON/OFF)
 Exec=/usr/local/bin/aio-launch adsb
-Icon=network-wireless
+Icon=${adsb_icon}
 Terminal=false
 Categories=Network;Science;Utility;
 EOF
-    cat > "${app_dir}/uconsole-tar1090-stop.desktop" <<'EOF'
+      if [[ ! -d /usr/local/share/tar1090 && ! -d /usr/share/tar1090 ]]; then
+        rm -f "${app_dir}/tar1090.desktop" "${app_dir}/uconsole-tar1090-stop.desktop"
+      fi
+    else
+      local tar_icon="network-wireless"
+      if [[ -f /usr/share/icons/tar1090.png ]]; then
+        tar_icon="/usr/share/icons/tar1090.png"
+      fi
+      cat > "${app_dir}/tar1090.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=tar1090 ADS-B (Start)
+Comment=Enable SDR rail, start readsb + tar1090 + lighttpd & open live aircraft map
+Exec=/usr/local/bin/aio-launch adsb
+Icon=${tar_icon}
+Terminal=false
+Categories=Network;Science;Utility;
+EOF
+      cat > "${app_dir}/uconsole-tar1090-stop.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=tar1090 ADS-B (Stop)
-Comment=Stop readsb & power off SDR rail (frees RTL-SDR for SDR++)
+Comment=Stop readsb/tar1090/lighttpd & power off SDR rail (frees RTL-SDR for SDR++)
 Exec=/usr/local/bin/aio-launch adsb-stop
 Icon=process-stop
 Terminal=false
 Categories=Network;Science;Utility;
 EOF
+    fi
   fi
 
   if [[ "${WITH_LORA}" -eq 1 ]]; then
@@ -1011,7 +1101,7 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=AIO v2: RF Modules OFF
-Comment=Stop readsb/meshtasticd/gpsd & switch SDR, GPS and LoRa power rails OFF
+Comment=Stop readsb/tar1090/lighttpd/meshtasticd/gpsd & switch SDR, GPS and LoRa power rails OFF
 Exec=/usr/local/bin/aio-launch off
 Icon=system-shutdown
 Terminal=false
@@ -1059,7 +1149,7 @@ main() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       step "5. THEORETICAL DRY-RUN (NOTHING will be installed or modified!)"
       info "Planned actions during a real run (without --dry-run):"
-      [[ "${WITH_SDR}" -eq 1 || "${WITH_ADSB}" -eq 1 ]] && echo "  • RTL-SDR USB permissions: Write udev rule (${RTL_UDEV_RULE_FILE}) for SDR++ & readsb"
+      [[ "${WITH_SDR}" -eq 1 || "${WITH_ADSB}" -eq 1 ]] && echo "  • RTL-SDR USB permissions: Write udev rule (${RTL_UDEV_RULE_FILE}) for SDR++ & adsb-radar"
       [[ "${WITH_LORA}" -eq 1 ]] && echo "  • LoRa CM5 fix: Auto-configure RP1 gpiochip number in /etc/meshtasticd/config.yaml (if present)"
       echo "  • Menu integration: Install Polkit rule (${POLKIT_RULE_FILE}), /usr/local/bin/aio-launch & LXQt .desktop launchers"
       echo ""
