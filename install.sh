@@ -3,7 +3,7 @@
 # uConsole CM5 + Hacker Gadgets AIO v2 — Modular Installer & Dry-Run Checker
 # Repository: https://github.com/majorfinding/uconsole-cm5-aio-setup
 # Target OS: Parrot Security OS (e.g. 7.5 "echo" / Debian 13 base) & Debian 13 (Trixie)
-# 2026:12:22T21:18
+# 2026:12:26T17:15
 # Key advantages over manual forum guides:
 #  - Automatic OS & Debian-base detection (Parrot "echo" -> Debian 13 / Trixie)
 #  - Real --dry-run simulation (apt-get install --simulate) before modifying anything
@@ -483,7 +483,7 @@ run_dry_run_simulation() {
   echo "  • Ensure CM5 GPIO udev rule: ${UDEV_RULE_FILE} (gpiomem* & gpiochip* -> group gpio)"
   echo "  • Add user '${USER}' to hardware groups (gpio, dialout, i2c, spi, plugdev)"
   echo "  • Clone/update upstream: ${AIOV2_UPSTREAM_REPO} -> ${AIOV2_CLONE_DIR}"
-  echo "  • Install via: sudo python3 ./aiov2_ctl.py --install"
+  echo "  • Install via: sudo python3 ./aiov2_ctl.py --install --only core,tray --yes"
   echo "  • Configure boot rails: USB=on (for AC1200), GPS/SDR/LORA=off (battery-saving)"
   echo "  • Create non-root tray autostart: ~/.config/autostart/aiov2_ctl.desktop"
   [[ "${WITH_SDR}"  -eq 1 ]] && echo "  • SDR: Write DVB-T blacklist (${RTL_BLACKLIST_FILE})"
@@ -589,7 +589,7 @@ install_aiov2_ctl() {
 
   (
     cd "${AIOV2_CLONE_DIR}"
-    sudo python3 ./aiov2_ctl.py --install
+    sudo python3 ./aiov2_ctl.py --install --only core,tray --yes
   )
 
   # Ensure non-root LXQt/XDG tray autostart
