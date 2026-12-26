@@ -10,7 +10,7 @@ Tested and optimized for:
 
 ## Why a Dedicated Setup Repo (Instead of a Fork)?
 
-- **Always up-to-date upstream `aiov2_ctl`:** The script clones or updates the official `hackergadgets/aiov2_ctl` repository directly — no stale fork to rebase manually.
+- **Always up-to-date upstream `aiov2_ctl` (slim core + tray):** The script clones or updates the official `hackergadgets/aiov2_ctl` repository directly and runs `sudo python3 ./aiov2_ctl.py --install --only core,tray --yes` so it stays non-interactive and installs only the CLI, power rails, and tray without pulling in the full experimental *uConsole Ops* suite.
 - **Theoretical preflight (`--dry-run`):** Checks OS, CM5 `gpiomem*` permissions, user groups, GitHub reachability, and simulates **all** APT packages upfront via `apt-get install --simulate` without touching a single file.
 - **Clean CM5 GPIO access without Root GUI or SUID hacks:** Installs the proper `udev` rule for `/dev/gpiomem*` (`rpi-gpiomem`) + `gpio` group. No unsafe `chmod u+s /usr/bin/pinctrl` and no brittle `sudoers.d` rules.
 - **Native Debian/Parrot packages first:** Uses native APT packages `pinctrl`, `python3-pyqt6`, `python3-pil`, and `python3-pystray` on Parrot 7.5 (`echo`) / Debian 13 instead of global `pip --break-system-packages` overrides.
